@@ -5,7 +5,8 @@ After=network.target
 [Service]
 WorkingDirectory=%h/Documents/birds
 Environment=PORT=8090
-Environment=CONFIDENCE_THRESHOLD=0
+# Detection quality (confidence threshold, "confirmations required" debounce) is
+# configured in BirdNET-Go's admin UI, not here.
 ExecStart=%h/Documents/birds/env/bin/python app.py
 StandardOutput=append:%h/birds-app.log
 StandardError=append:%h/birds-app.log

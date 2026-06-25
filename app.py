@@ -28,7 +28,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s
 log = logging.getLogger("app")
 
 PORT = int(os.environ.get("PORT", "8090"))  # 8080 is BirdNET-Go's own port
-CONFIDENCE_THRESHOLD = float(os.environ.get("CONFIDENCE_THRESHOLD", "0.7"))
 REFRESH_SECONDS = int(os.environ.get("REFRESH_SECONDS", "30"))
 TICK_SECONDS = int(os.environ.get("TICK_SECONDS", "300"))
 
@@ -46,17 +45,16 @@ def _field(data: dict, *names: str):
 
 @app.post("/detected")
 def detected():
-    """Detection intake (posted by birdnet_poll.py). Tolerant of field naming."""
+    """Detection intake (posted by birdnet_poll.py). Tolerant of field naming.
+
+    Confidence and debounce filtering are BirdNET-Go's job (configured in its
+    admin UI); by the time a detection reaches us it's already been vetted, so
+    we simply enqueue it. Dedup + the daily cap happen in scene.py.
+    """
     data = request.get_json(silent=True) or request.form.to_dict() or {}
     species = _field(data, "commonName", "common_name", "CommonName", "species", "Species")
     if not species:
         return {"error": "no species in payload"}, 400
-    conf = _field(data, "confidence", "Confidence", "score")
-    try:
-        if conf is not None and float(conf) < CONFIDENCE_THRESHOLD:
-            return {"status": "below_threshold"}, 200
-    except (TypeError, ValueError):
-        pass  # unparseable confidence -> accept rather than drop
     _q.put(str(species))
     return {"status": "queued", "species": species}, 200
 

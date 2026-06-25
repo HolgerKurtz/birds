@@ -45,8 +45,9 @@ ASPECT_RATIO = os.environ.get("GEMINI_ASPECT_RATIO", "4:5")
 # Produce a grayscale, contrast-boosted copy for non-color e-ink screens.
 MAKE_EINK = os.environ.get("EINK", "1") != "0"
 
-# Cost levers (each Gemini edit is a paid image generation, ~$0.05-0.07).
-MIN_DETECTIONS = int(os.environ.get("MIN_DETECTIONS", "2"))
+# Daily ceiling on paid Gemini edits. This is the one cost lever that must live
+# in code: BirdNET-Go (which owns confidence + debounce) has no idea how many
+# images we've generated. Detection-quality filtering belongs in its admin UI.
 MAX_SPECIES_PER_DAY = int(os.environ.get("MAX_SPECIES_PER_DAY", "15"))
 
 STYLE = (
@@ -91,7 +92,7 @@ def load_manifest() -> dict:
             return json.loads(MANIFEST.read_text())
         except (json.JSONDecodeError, OSError):
             log.warning("manifest unreadable, starting fresh")
-    return {"date": date.today().isoformat(), "species": [], "counts": {}}
+    return {"date": date.today().isoformat(), "species": []}
 
 
 def save_manifest(m: dict) -> None:
@@ -190,7 +191,7 @@ def reset(today: str | None = None) -> None:
         SCENE.replace(ARCHIVE_DIR / f"{m.get('date', 'unknown')}.png")
     for f in (SCENE_PREV, SCENE_EINK):
         f.unlink(missing_ok=True)
-    save_manifest({"date": today, "species": [], "counts": {}})
+    save_manifest({"date": today, "species": []})
     log.info("scene reset for %s", today)
 
 
@@ -205,10 +206,10 @@ def roll_day_if_needed() -> dict:
 
 
 def process_detection(species: str) -> str:
-    """Count, debounce, cap, dedup + grow the scene.
+    """Dedup, cap, grow the scene. BirdNET-Go has already vetted the detection.
 
-    Returns 'added' | 'duplicate' | 'pending' | 'capped' | 'error'. Each 'added'
-    is one paid Gemini call; 'pending'/'capped'/'duplicate' cost nothing.
+    Returns 'added' | 'duplicate' | 'capped' | 'error'. Each 'added' is one paid
+    Gemini call; the rest cost nothing.
     """
     species = species.strip()
     if not species:
@@ -217,19 +218,11 @@ def process_detection(species: str) -> str:
         m = roll_day_if_needed()
         if species in m["species"]:
             return "duplicate"
-        counts = m.setdefault("counts", {})
-        counts[species] = counts.get(species, 0) + 1
-        # Debounce: real birds repeat; a one-off detection is usually a false positive.
-        if counts[species] < MIN_DETECTIONS:
-            save_manifest(m)
-            return "pending"
         # Cap: the scene is visually full; stop paying for more species today.
         if len(m["species"]) >= MAX_SPECIES_PER_DAY:
-            save_manifest(m)
             return "capped"
         ok = generate_first(species) if not m["species"] else add_species(species)
         if not ok:
-            save_manifest(m)  # keep the count so the next detection retries
             return "error"
         m["species"].append(species)
         save_manifest(m)

@@ -57,8 +57,11 @@ Find your mic'\''s ALSA card with `arecord -l`, then edit `~/.config/birdnet-go/
 - `realtime.audio.sources[0].device: ":3,0"`  (`:card,device` — here card 3 = RØDE NT-USB Mini)
 - `birdnet.latitude` / `birdnet.longitude` + `birdnet.locationconfigured: true`  (e.g. Munich 48.1351 / 11.582 → range-filters to ~177 local species)
 - `birdnet.threshold`  (lower = more eager) — set this in the BirdNET-Go **admin UI** (Settings),
-  not by hand-editing the file. This is the **primary** confidence gate; raising it is the cheapest
-  way to cut false-positive paints.
+  not by hand-editing the file. This is the confidence gate; raising it is the cheapest way to cut
+  false-positive paints.
+- **Filterstufe / "confirmations required"** (admin UI) — require a species to be confirmed across
+  N audio segments before BirdNET-Go emits a detection. This is the debounce against false
+  positives; the app deliberately does **no** debouncing of its own.
 - `realtime.notification` / webhook provider: **leave disabled / remove it.** It only fires
   human-facing alerts (new-species, errors), never per-detection — `birdnet_poll.py` polls the
   detections API instead. A configured webhook here is vestigial and only causes confusion.
@@ -92,15 +95,18 @@ served by default — for a Kindle Colorsoft set `EINK=0` in `deploy/birds.servi
 | `GEMINI_IMAGE_MODEL` | `gemini-3.1-flash-image` | image model |
 | `GEMINI_ASPECT_RATIO` | `4:5` | portrait ratio requested from Gemini (nearest to the Kindle) |
 | `PORT` | `8090` | app web port (8080 is BirdNET-Go) |
-| `CONFIDENCE_THRESHOLD` | `0` | secondary app-side floor; BirdNET-Go's threshold (admin UI) is primary |
-| `MIN_DETECTIONS` | `2` | paint a species only after it's heard this many times today (debounce false positives) |
 | `MAX_SPECIES_PER_DAY` | `15` | stop painting new species past this many (caps daily Gemini cost) |
 | `KINDLE_WIDTH` / `KINDLE_HEIGHT` | `1072` / `1340` | display pixels; height is < the 1448 panel to clear the browser menu bar — tune per device |
 | `REFRESH_SECONDS` | `30` | Kindle page refresh |
 | `EINK` | `1` | also write grayscale, contrast-boosted image; `0` to serve color |
 
-**Cost:** each new species is one paid Gemini image edit (~$0.05–0.07). `MIN_DETECTIONS` and
-`MAX_SPECIES_PER_DAY` bound the daily call count; repeats and below-floor detections are free.
+**Detection quality is BirdNET-Go's job, not the app's.** Confidence threshold and the
+"confirmations required" debounce live in BirdNET-Go's admin UI; the app paints whatever
+detections it's handed (minus the non-bird denylist in `birdnet_poll.py`).
+
+**Cost:** each new species is one paid Gemini image edit (~$0.05–0.07). `MAX_SPECIES_PER_DAY`
+caps the daily call count; repeats are free. This is the only cost knob the app *can* own —
+BirdNET-Go has no notion of our image budget.
 
 `birdnet_poll.py` env: `BNG_API`, `APP_URL`, `POLL_SECONDS` (defaults target localhost:8080/8090).
 
@@ -111,9 +117,9 @@ served by default — for a Kindle Colorsoft set `EINK=0` in `deploy/birds.servi
 - Wrong/absent audio: re-check `arecord -l` and the `:card,device` string.
 
 ## Notes
-- **Dedup / debounce / cap:** the scene is edited only for a species *new to that day*, and only
-  after `MIN_DETECTIONS` sightings, up to `MAX_SPECIES_PER_DAY` species — repeats, one-offs and
-  over-cap species cost nothing.
+- **Dedup / cap:** the scene is edited only for a species *new to that day*, up to
+  `MAX_SPECIES_PER_DAY` species — repeats and over-cap species cost nothing. Debounce and
+  confidence are handled upstream by BirdNET-Go (admin UI).
 - **Resilience:** if a Gemini call fails, the previous scene is kept (atomic write + `scene.prev.png`).
 - **Drift:** each new bird is an *edit* of one evolving image, so earlier birds can shift subtly —
   the trade-off for one cohesive scene rather than a tiled grid.

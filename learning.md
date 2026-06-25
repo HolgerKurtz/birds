@@ -108,19 +108,20 @@ removing it to avoid confusion.
 
 ## Update 2026-06-25 — cost/cleanup pass (done)
 Corrected cost: each Gemini edit is **~$0.05–0.07** (1K output ≈ $0.067, not $0.04). Cost ≈
-new species painted/day. Levers added (all env-configurable, gating lives in
-`scene.process_detection` under `_lock`):
-- **Debounce** `MIN_DETECTIONS=2` — a species paints only after 2 sightings (kills one-off false
-  positives); manifest now carries a `counts` map, cleared on reset.
-- **Cap** `MAX_SPECIES_PER_DAY=15` — no Gemini calls past this many species/day.
-- **Confidence floor** — the previously-dead `CONFIDENCE_THRESHOLD` check in `app.py` is now live
-  (secondary; **BirdNET-Go's admin-UI threshold is the primary gate** — user tunes it there).
+new species painted/day. **Design principle (user's call):** detection quality lives in BirdNET-Go's **admin UI**, never in
+our code. So we have **no** app-side confidence floor and **no** app-side debounce — BirdNET-Go's
+`threshold` (admin UI) gates confidence and its **Filterstufe / "confirmations required"** setting
+does the debounce. The app only owns what BirdNET-Go can't know about:
+- **Cap** `MAX_SPECIES_PER_DAY=15` — the one cost lever that must be in code (BirdNET-Go has no idea
+  how many Gemini images we've made). No calls past this many new species/day.
+- Dedup per day (a species new to today) + rendering.
 - **Output aspect** `GEMINI_ASPECT_RATIO=4:5` via `ImageConfig` (confirmed supported on the Pi's
   google-genai 2.10.0; defensive fallback kept). `KINDLE_HEIGHT` 1448→**1340** so the image fills
   width and clears the Kindle browser menu bar (was leaving ~0.5 cm side bars). Tune on-device.
 Also: app runs under **waitress** now (not Flask dev server); `PORT` default 8080→8090; stale
-"webhook" docstrings fixed; double manifest read collapsed. `process_detection` returns now
-include `pending`/`capped`. Webhook provider still to be removed from the Pi's BirdNET-Go config.
+"webhook" docstrings fixed; double manifest read collapsed. `process_detection` returns
+`added`/`duplicate`/`capped`/`error`. Webhook provider still to be removed from the Pi's
+BirdNET-Go config.
 **DEPLOY GOTCHA:** waitress is not yet installed on the Pi — after `git pull` you MUST run
 `./env/bin/pip install -r requirements.txt` before `systemctl --user restart birds`, or app.py
 crashes on `import waitress`. Logic verified locally (stubbed Gemini); real Gemini call + Kindle
