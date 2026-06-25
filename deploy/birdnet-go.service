@@ -1,0 +1,13 @@
+[Unit]
+Description=BirdNET-Go realtime bird detection
+After=network.target sound.target
+
+[Service]
+WorkingDirectory=%h/birdnet-go
+Environment=LD_LIBRARY_PATH=%h/birdnet-go
+ExecStart=%h/birdnet-go/birdnet-go serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

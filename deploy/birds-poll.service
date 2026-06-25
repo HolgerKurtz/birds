@@ -1,0 +1,14 @@
+[Unit]
+Description=BirdNET-Go -> birds app detection poller
+After=network.target birds.service birdnet-go.service
+
+[Service]
+WorkingDirectory=%h/Documents/birds
+ExecStart=%h/Documents/birds/env/bin/python birdnet_poll.py
+StandardOutput=append:%h/birds-poll.log
+StandardError=append:%h/birds-poll.log
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
