@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Kindle's browser has no reliable JS timers; meta-refresh is the dependable path. -->
+  <meta http-equiv="refresh" content="{{ refresh }}">
+  <title>Birds today</title>
+  <style>
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: #000; overflow: hidden;
+    }
+    .frame {
+      height: 100vh; width: 100vw;
+      display: flex; align-items: center; justify-content: center;
+    }
+    img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .empty {
+      color: #fff; font-family: Georgia, serif; font-size: 5vw; text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <!-- token cache-busts the image each refresh so e-ink actually repaints -->
+    <img src="/{{ 'scene_eink.png' if eink else 'scene.png' }}?t={{ token }}"
+         alt="Birds heard today" onerror="this.style.display='none'">
+  </div>
+</body>
+</html>

@@ -1,0 +1,195 @@
+"""The evolving woodblock print.
+
+Holds a single ``scene.png`` that grows through the day: the first bird of the
+day is generated fresh, every subsequent *new* species is edited into the same
+image. All Gemini work happens here so it can be exercised in isolation.
+
+Heavy lifting (image generation) is done by the Gemini cloud API, never on the
+Pi's CPU. Local work is one PIL decode + resize per new species.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import os
+import threading
+from datetime import date
+from pathlib import Path
+
+from dotenv import load_dotenv
+from PIL import Image, ImageEnhance
+from google import genai
+from google.genai import types
+
+load_dotenv()
+log = logging.getLogger("scene")
+
+# --- configuration (env overridable) ---------------------------------------
+MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")
+STATE_DIR = Path(os.environ.get("STATE_DIR", Path(__file__).parent / "state"))
+ARCHIVE_DIR = STATE_DIR / "archive"
+SCENE = STATE_DIR / "scene.png"
+SCENE_PREV = STATE_DIR / "scene.prev.png"
+SCENE_EINK = STATE_DIR / "scene_eink.png"
+MANIFEST = STATE_DIR / "manifest.json"
+
+# Kindle Paperwhite portrait resolution; override for other models.
+KINDLE_W = int(os.environ.get("KINDLE_WIDTH", "1072"))
+KINDLE_H = int(os.environ.get("KINDLE_HEIGHT", "1448"))
+# Produce a grayscale, contrast-boosted copy for non-color e-ink screens.
+MAKE_EINK = os.environ.get("EINK", "1") != "0"
+
+STYLE = (
+    "Japanese ukiyo-e mokuhanga woodblock print, muted traditional mineral "
+    "pigments, visible woodgrain texture and paper grain, flat layered "
+    "composition, delicate keyline outlines, portrait orientation"
+)
+BASE_PROMPT = (
+    f"A {STYLE}. A single {{species}} bird perched among foliage, plenty of "
+    "open background space (sky, branches, empty paper) so more birds can be "
+    "added later. No text, no signature, no border."
+)
+EDIT_PROMPT = (
+    "Add a {species} bird to this woodblock print. Match the existing style, "
+    "palette, line weight and composition exactly. Place it in an empty area "
+    "of the scene. Do NOT alter, move, recolor or remove any bird, branch or "
+    "element already present. No text, no signature."
+)
+
+_lock = threading.Lock()
+_client: genai.Client | None = None
+
+
+def _get_client() -> genai.Client:
+    global _client
+    if _client is None:
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not set (see .env)")
+        _client = genai.Client(api_key=api_key)
+    return _client
+
+
+def _ensure_dirs() -> None:
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# --- manifest (source of truth for "what's in today's scene") ----------------
+def load_manifest() -> dict:
+    if MANIFEST.exists():
+        try:
+            return json.loads(MANIFEST.read_text())
+        except (json.JSONDecodeError, OSError):
+            log.warning("manifest unreadable, starting fresh")
+    return {"date": date.today().isoformat(), "species": []}
+
+
+def save_manifest(m: dict) -> None:
+    _ensure_dirs()
+    tmp = MANIFEST.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(m, indent=2))
+    os.replace(tmp, MANIFEST)
+
+
+# --- image helpers -----------------------------------------------------------
+def _extract_image(response) -> Image.Image | None:
+    """Pull the first inline image out of a Gemini response, or None."""
+    candidates = getattr(response, "candidates", None) or []
+    for cand in candidates:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline = getattr(part, "inline_data", None)
+            if inline and inline.data:
+                return Image.open(io.BytesIO(inline.data)).convert("RGB")
+    return None
+
+
+def _save_atomic(img: Image.Image) -> None:
+    """Resize to the Kindle, write atomically, keep the previous scene as backup."""
+    _ensure_dirs()
+    img = img.resize((KINDLE_W, KINDLE_H), Image.LANCZOS)
+    if SCENE.exists():
+        SCENE.replace(SCENE_PREV)  # current -> backup
+    tmp = SCENE.with_suffix(".png.tmp")
+    img.save(tmp, "PNG")
+    os.replace(tmp, SCENE)
+    if MAKE_EINK:
+        gray = ImageEnhance.Contrast(img.convert("L")).enhance(1.3)
+        tmp_e = SCENE_EINK.with_suffix(".png.tmp")
+        gray.save(tmp_e, "PNG")
+        os.replace(tmp_e, SCENE_EINK)
+
+
+def _generate(contents) -> bool:
+    """Call Gemini, save the returned image atomically. Returns success."""
+    try:
+        response = _get_client().models.generate_content(
+            model=MODEL,
+            contents=contents,
+            config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+        )
+    except Exception:  # noqa: BLE001 - never let a bad API call kill the worker
+        log.exception("Gemini request failed; keeping previous scene")
+        return False
+    img = _extract_image(response)
+    if img is None:
+        log.error("Gemini returned no image; keeping previous scene")
+        return False
+    _save_atomic(img)
+    return True
+
+
+# --- public API --------------------------------------------------------------
+def generate_first(species: str) -> bool:
+    """First bird of the day: a fresh scene from the base prompt."""
+    log.info("generating first scene for %s", species)
+    return _generate([BASE_PROMPT.format(species=species)])
+
+
+def add_species(species: str) -> bool:
+    """Edit the current scene to add a new species, preserving what's there."""
+    if not SCENE.exists():
+        return generate_first(species)
+    log.info("adding %s to scene", species)
+    base = Image.open(SCENE).convert("RGB")
+    return _generate([EDIT_PROMPT.format(species=species), base])
+
+
+def reset(today: str | None = None) -> None:
+    """Archive the current scene and start a blank day."""
+    today = today or date.today().isoformat()
+    m = load_manifest()
+    if SCENE.exists():
+        ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+        SCENE.replace(ARCHIVE_DIR / f"{m.get('date', 'unknown')}.png")
+    for f in (SCENE_PREV, SCENE_EINK):
+        f.unlink(missing_ok=True)
+    save_manifest({"date": today, "species": []})
+    log.info("scene reset for %s", today)
+
+
+def roll_day_if_needed() -> None:
+    """If the manifest's date is not today, archive and reset."""
+    today = date.today().isoformat()
+    if load_manifest().get("date") != today:
+        reset(today)
+
+
+def process_detection(species: str) -> str:
+    """Dedup + grow the scene. Returns 'added' | 'duplicate' | 'error'."""
+    species = species.strip()
+    if not species:
+        return "error"
+    with _lock:
+        roll_day_if_needed()
+        m = load_manifest()
+        if species in m["species"]:
+            return "duplicate"
+        ok = generate_first(species) if not m["species"] else add_species(species)
+        if not ok:
+            return "error"
+        m["species"].append(species)
+        save_manifest(m)
+        return "added"
