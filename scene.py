@@ -35,11 +35,19 @@ SCENE_PREV = STATE_DIR / "scene.prev.png"
 SCENE_EINK = STATE_DIR / "scene_eink.png"
 MANIFEST = STATE_DIR / "manifest.json"
 
-# Kindle Paperwhite portrait resolution; override for other models.
+# Kindle display geometry. The browser's menu bar is always visible, so the
+# usable viewport is shorter than the panel's 1448 px; 1340 px (≈4:5) fills the
+# width without leaving side bars and clears the menu bar. Tune per device.
 KINDLE_W = int(os.environ.get("KINDLE_WIDTH", "1072"))
-KINDLE_H = int(os.environ.get("KINDLE_HEIGHT", "1448"))
+KINDLE_H = int(os.environ.get("KINDLE_HEIGHT", "1340"))
+# Gemini output aspect ratio (discrete; pick the nearest portrait to KINDLE_W:H).
+ASPECT_RATIO = os.environ.get("GEMINI_ASPECT_RATIO", "4:5")
 # Produce a grayscale, contrast-boosted copy for non-color e-ink screens.
 MAKE_EINK = os.environ.get("EINK", "1") != "0"
+
+# Cost levers (each Gemini edit is a paid image generation, ~$0.05-0.07).
+MIN_DETECTIONS = int(os.environ.get("MIN_DETECTIONS", "2"))
+MAX_SPECIES_PER_DAY = int(os.environ.get("MAX_SPECIES_PER_DAY", "15"))
 
 STYLE = (
     "Japanese ukiyo-e mokuhanga woodblock print, muted traditional mineral "
@@ -83,7 +91,7 @@ def load_manifest() -> dict:
             return json.loads(MANIFEST.read_text())
         except (json.JSONDecodeError, OSError):
             log.warning("manifest unreadable, starting fresh")
-    return {"date": date.today().isoformat(), "species": []}
+    return {"date": date.today().isoformat(), "species": [], "counts": {}}
 
 
 def save_manifest(m: dict) -> None:
@@ -122,13 +130,29 @@ def _save_atomic(img: Image.Image) -> None:
         os.replace(tmp_e, SCENE_EINK)
 
 
+def _gen_config() -> "types.GenerateContentConfig":
+    """Request IMAGE output at the Kindle's portrait aspect ratio.
+
+    Matching the aspect ratio up front makes the resize in ``_save_atomic``
+    near-lossless and avoids the model defaulting to a square (which then has to
+    be squashed into portrait). Built defensively so an older google-genai that
+    lacks ImageConfig still works (we just drop the aspect hint).
+    """
+    kwargs = {"response_modalities": ["IMAGE"]}
+    try:
+        kwargs["image_config"] = types.ImageConfig(aspect_ratio=ASPECT_RATIO)
+    except (AttributeError, TypeError):
+        log.warning("google-genai has no ImageConfig(aspect_ratio); omitting it")
+    return types.GenerateContentConfig(**kwargs)
+
+
 def _generate(contents) -> bool:
     """Call Gemini, save the returned image atomically. Returns success."""
     try:
         response = _get_client().models.generate_content(
             model=MODEL,
             contents=contents,
-            config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+            config=_gen_config(),
         )
     except Exception:  # noqa: BLE001 - never let a bad API call kill the worker
         log.exception("Gemini request failed; keeping previous scene")
@@ -166,29 +190,46 @@ def reset(today: str | None = None) -> None:
         SCENE.replace(ARCHIVE_DIR / f"{m.get('date', 'unknown')}.png")
     for f in (SCENE_PREV, SCENE_EINK):
         f.unlink(missing_ok=True)
-    save_manifest({"date": today, "species": []})
+    save_manifest({"date": today, "species": [], "counts": {}})
     log.info("scene reset for %s", today)
 
 
-def roll_day_if_needed() -> None:
-    """If the manifest's date is not today, archive and reset."""
+def roll_day_if_needed() -> dict:
+    """Archive + reset if the manifest is from a previous day. Returns today's manifest."""
     today = date.today().isoformat()
-    if load_manifest().get("date") != today:
+    m = load_manifest()
+    if m.get("date") != today:
         reset(today)
+        m = load_manifest()
+    return m
 
 
 def process_detection(species: str) -> str:
-    """Dedup + grow the scene. Returns 'added' | 'duplicate' | 'error'."""
+    """Count, debounce, cap, dedup + grow the scene.
+
+    Returns 'added' | 'duplicate' | 'pending' | 'capped' | 'error'. Each 'added'
+    is one paid Gemini call; 'pending'/'capped'/'duplicate' cost nothing.
+    """
     species = species.strip()
     if not species:
         return "error"
     with _lock:
-        roll_day_if_needed()
-        m = load_manifest()
+        m = roll_day_if_needed()
         if species in m["species"]:
             return "duplicate"
+        counts = m.setdefault("counts", {})
+        counts[species] = counts.get(species, 0) + 1
+        # Debounce: real birds repeat; a one-off detection is usually a false positive.
+        if counts[species] < MIN_DETECTIONS:
+            save_manifest(m)
+            return "pending"
+        # Cap: the scene is visually full; stop paying for more species today.
+        if len(m["species"]) >= MAX_SPECIES_PER_DAY:
+            save_manifest(m)
+            return "capped"
         ok = generate_first(species) if not m["species"] else add_species(species)
         if not ok:
+            save_manifest(m)  # keep the count so the next detection retries
             return "error"
         m["species"].append(species)
         save_manifest(m)

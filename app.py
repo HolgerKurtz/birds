@@ -1,7 +1,8 @@
 """Local web app: receive BirdNET-Go detections, grow the scene, serve it.
 
 One process, event-driven and mostly asleep:
-- POST /detected  : BirdNET-Go webhook. Trivial + fast: threshold check + enqueue.
+- POST /detected  : birdnet_poll.py posts each new detection here. Trivial + fast:
+                    confidence-floor check + enqueue (debounce/cap live in scene.py).
 - background worker: single thread, pops the queue, edits the scene serially.
 - ticker thread   : every few minutes, triggers a midnight reset check.
 - GET /           : Kindle auto-refresh page.
@@ -26,7 +27,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("app")
 
-PORT = int(os.environ.get("PORT", "8080"))
+PORT = int(os.environ.get("PORT", "8090"))  # 8080 is BirdNET-Go's own port
 CONFIDENCE_THRESHOLD = float(os.environ.get("CONFIDENCE_THRESHOLD", "0.7"))
 REFRESH_SECONDS = int(os.environ.get("REFRESH_SECONDS", "30"))
 TICK_SECONDS = int(os.environ.get("TICK_SECONDS", "300"))
@@ -45,7 +46,7 @@ def _field(data: dict, *names: str):
 
 @app.post("/detected")
 def detected():
-    """BirdNET-Go webhook. Accepts JSON or form; tolerant of field naming."""
+    """Detection intake (posted by birdnet_poll.py). Tolerant of field naming."""
     data = request.get_json(silent=True) or request.form.to_dict() or {}
     species = _field(data, "commonName", "common_name", "CommonName", "species", "Species")
     if not species:
@@ -138,4 +139,7 @@ if __name__ == "__main__":
     if args.mock:
         print(scene.process_detection(args.mock))
     else:
-        app.run(host="0.0.0.0", port=PORT)
+        from waitress import serve  # production WSGI server (Flask's dev server warns)
+
+        log.info("serving on :%d", PORT)
+        serve(app, host="0.0.0.0", port=PORT)
