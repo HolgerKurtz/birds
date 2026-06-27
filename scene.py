@@ -58,13 +58,13 @@ STYLE = (
 BASE_PROMPT = (
     f"A {STYLE}. A single {{species}} bird perched among foliage, plenty of "
     "open background space (sky, branches, empty paper) so more birds can be "
-    "added later. No text, no signature, no border."
+    "added later. Name of the bird is visible. No signature, no border."
 )
 EDIT_PROMPT = (
     "Add a {species} bird to this woodblock print. Match the existing style, "
     "palette, line weight and composition exactly. Place it in an empty area "
     "of the scene. Do NOT alter, move, recolor or remove any bird, branch or "
-    "element already present. No text, no signature."
+    "element already present. Add the name of the bird. No signature."
 )
 
 _lock = threading.Lock()
