@@ -6,6 +6,12 @@
   <!-- Kindle's browser has no reliable JS timers; meta-refresh is the dependable path. -->
   <meta http-equiv="refresh" content="{{ refresh }}">
   <title>Birds today</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon/favicon-96x96.png') }}" sizes="96x96">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon/favicon.svg') }}">
+  <link rel="shortcut icon" href="{{ url_for('static', filename='favicon/favicon.ico') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='favicon/apple-touch-icon.png') }}">
+  <meta name="apple-mobile-web-app-title" content="Birds">
+  <link rel="manifest" href="{{ url_for('static', filename='favicon/site.webmanifest') }}">
   <style>
     html, body {
       margin: 0; padding: 0; height: 100%;

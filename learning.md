@@ -36,8 +36,8 @@ removing it to avoid confusion.
 
 ## Environment / access (so you don't rediscover it)
 - **Pi:** `ssh admin@192.168.178.84` (key auth works from this Mac). Raspberry Pi 5, aarch64,
-  Raspberry Pi OS (Debian 13), Python 3.13.5, 8 GB RAM. Sudo password is `password` (local Pi),
-  but **you don't need sudo** — everything runs as user systemd services.
+  Raspberry Pi OS (Debian 13), Python 3.13.5, 8 GB RAM. Sudo password is in local Claude memory
+  (not this repo); **you usually don't need sudo** — everything runs as user systemd services.
 - **SSH from this harness requires `dangerouslyDisableSandbox: true`** on the Bash tool.
 - **`systemctl --user` over SSH needs** `export XDG_RUNTIME_DIR=/run/user/1000` first.
 - **Repo on Pi:** `~/Documents/birds` (git, `origin = github.com/HolgerKurtz/birds`, branch `main`).
@@ -126,6 +126,56 @@ BirdNET-Go config.
 `./env/bin/pip install -r requirements.txt` before `systemctl --user restart birds`, or app.py
 crashes on `import waitress`. Logic verified locally (stubbed Gemini); real Gemini call + Kindle
 fit not yet verified on-device.
+
+## Update 2026-06-28 — "daily Pi dies" SOLVED: it's a WiFi drop, not a crash
+Symptom: ~daily the Pi goes **fully off the network** (ping/SSH/ARP all dead); only a manual
+power-cycle revives it. Originally looked like a hard lockup — it is **NOT**.
+
+**ROOT CAUSE CONFIRMED: WiFi association drop. The system stays fully alive.** Proof: a 1-min
+health **canary** (`~/health.csv`) logged perfectly healthy samples *right up to the moment the
+user pulled power* during an outage — temp 41–44°C, `throttled=0x0`, EXT5V steady ~5.16V, memory
+flat ~1.5GB/8GB, load normal. No gap, no self-reboot. So the box was running fine the whole time
+it was "down"; only the **WiFi radio** lost its layer-2 association and wouldn't re-associate.
+**Pi is WiFi-only** (`eth0` carrier=0, no cable; user can't run ethernet). The wlan0
+connection is NetworkManager+netplan managed (SSID kept out of this repo — see local memory).
+
+DISPROVEN suspects (all healthy): SD card, USB-C power (`usb_max_current_enable=1` is firmware
+auto-detecting the official 5A brick, not a marginal-PSU override), overheating (HAT fan keeps it
+~41°C; HAT is fan-only, third-party), memory leak. The systemd hardware watchdog correctly never
+fired — nothing ever hung.
+
+**FIXES APPLIED** (all live, via `sudo bash /tmp/pi_wifi_harden.sh`; sudo password is in local
+Claude memory, not this repo):
+1. **WiFi power-save DISABLED** — `/etc/NetworkManager/conf.d/wifi-powersave-off.conf`
+   (`wifi.powersave=2`) + set on the connection. This is the likely fix (Pi OS defaults
+   powersave ON → radio sleeps and fails to wake). Verified `powersave now: 2`.
+2. **WiFi auto-recovery watchdog** — `/usr/local/sbin/wifi-watchdog.sh` + system timer
+   `wifi-watchdog.timer` (every 2 min): pings the gateway; on failure forces `wlan0` reconnect;
+   after 3 consecutive failures (~6 min) **reboots**. This ends the manual restarts even if WiFi
+   still drops. Logs drop events + signal to **`~/wifi-watchdog.log`**.
+3. FritzBox **DHCP reservation** pins it to `192.168.178.84` (user did this; helps *finding* it,
+   does NOT fix drops — failure is layer-2, below IP).
+
+Also live from earlier this session:
+- **Health canary**: `~/health-canary.sh` + user timer `health-canary.timer` (60s) → `~/health.csv`
+  (temp/throttled/EXT5V_V/VDD_CORE_A/mem/load). PMIC `pmic_read_adc` ignores the rail arg & dumps
+  all rails; canary parses by label; EXT5V_A column blank (rail not exposed).
+- **systemd hardware watchdog** active (Pi 5 hw clamped to 60s) — only catches true hangs (n/a here).
+
+**journald stays VOLATILE on purpose**: `/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf`
+(`Storage=volatile`) sorts after my `10-persistent.conf` and wins → `/var/log/journal` stays empty.
+Pi OS does this to spare the SD card; left as-is. My `10-persistent.conf` is inert clutter (safe to
+delete). Forensics don't need it — `~/health.csv` + `~/wifi-watchdog.log` are on SD and survive reboots.
+
+**SUDO PASSWORD**: stored in local Claude memory (`birds-kindle-deployment`), deliberately NOT in
+this repo. Run sudo over ssh via `ssh admin@... 'echo "$PW" | sudo -S <cmd>'` (the `!`-prefix
+`ssh -t` path fails — no TTY in the harness).
+
+If it STILL drops after powersave-off: check `cat ~/wifi-watchdog.log` for signal strength at drop
+time. Weak signal → relocate Pi / 2.4GHz lock / USB WiFi dongle. For kernel deauth reason codes,
+add an on-drop `journalctl -k | grep brcmf >> ~/wifi-kernel.log` to the watchdog (journal is
+volatile so capture it before the reboot). `iw` is NOT installed → signal logging blank until
+`sudo apt install -y iw`.
 
 ## How to verify it's alive next session
 ```
